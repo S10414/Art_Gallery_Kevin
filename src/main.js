@@ -6,6 +6,7 @@ import { setMaxAnisotropy, lin } from './scene/textures.js';
 import { buildRoom } from './scene/buildRoom.js';
 import { frames, works, pickables, defaultMeta, isDefaultDesc, genArt, initFrames, applyImage, drawPlacard } from './scene/frames.js';
 import { walkable } from './scene/walkable.js';
+import { createRepository } from './storage/repository.js';
 
 function main(){
 'use strict';
@@ -186,89 +187,19 @@ function updateHots(){
   }
 }
 
-/* ---------- storage: shared (Supabase, if config.js is filled in) or this browser only ---------- */
-var CFG=SUPABASE_CONFIG||{},SB=String(CFG.supabaseUrl||'').replace(/\/+$/,''),SBK=String(CFG.supabaseKey||''),BUCKET=CFG.bucket||'artworks';
-var REMOTE=!!(SB&&SBK);
-// Requests carry the public key; a signed-in admin's token is added for writes.
-function sbHead(extra,tok){var h={apikey:SBK};if(tok)h.Authorization='Bearer '+tok;else if(!/^sb_/.test(SBK))h.Authorization='Bearer '+SBK;for(var k in extra)h[k]=extra[k];return h;}
-var session=null,isAdmin=false;
-try{session=JSON.parse(localStorage.getItem('gallery-auth')||'null');}catch(e){session=null;}
-function saveSess(){try{if(session)localStorage.setItem('gallery-auth',JSON.stringify(session));else localStorage.removeItem('gallery-auth');}catch(e){}}
-function setSess(j){session={access_token:j.access_token,refresh_token:j.refresh_token,expires_at:Date.now()+(j.expires_in||3600)*1000};saveSess();}
-function authPost(path,body){
-  return fetch(SB+'/auth/v1/'+path,{method:'POST',headers:{apikey:SBK,'Content-Type':'application/json'},body:JSON.stringify(body)})
-    .then(function(r){return r.json().catch(function(){return {};}).then(function(j){if(!r.ok){var e=new Error(j.msg||j.error_description||j.message||('HTTP '+r.status));e.code=j.error_code||j.error||'';throw e;}return j;});});
-}
-function token(){
-  if(!session)return Promise.resolve(null);
-  if(Date.now()<session.expires_at-60000)return Promise.resolve(session.access_token);
-  return authPost('token?grant_type=refresh_token',{refresh_token:session.refresh_token}).then(function(j){setSess(j);return session.access_token;},
-    function(){signOut();return null;});
-}
-function needToken(){return token().then(function(t){if(!t)throw new Error('not signed in');return t;});}
-function signOut(){session=null;isAdmin=false;saveSess();updateAuthUI();}
-// The first account to call claim_admin becomes the only admin; afterwards it just reports whether you are that account.
-function checkAdmin(){
-  return token().then(function(t){
-    if(!t)return false;
-    return fetch(SB+'/rest/v1/rpc/claim_admin',{method:'POST',headers:sbHead({'Content-Type':'application/json'},t),body:'{}'}).then(sbOk).then(function(r){return r.json();}).then(function(v){return v===true;});
-  }).catch(function(){return false;}).then(function(v){isAdmin=v;updateAuthUI();return v;});
-}
-function canEdit(){return !REMOTE||isAdmin;}
+/* ---------- storage: Supabase when config.js is filled in, otherwise this browser (see storage/repository.js) ---------- */
+var repo=createRepository(SUPABASE_CONFIG);
+var REMOTE=repo.isRemote;
+function canEdit(){return repo.canEdit();}
 function updateAuthUI(){
   var b=$('#upTop');if(!b)return;
   if(canEdit()){b.innerHTML='＋<span> 上傳作品</span>';b.setAttribute('aria-label','上傳作品');}
   else{b.textContent='登入';b.setAttribute('aria-label','管理員登入');}
   capIdx=-9;
 }
-function sbOk(r){if(!r.ok)return r.text().then(function(t){throw new Error('HTTP '+r.status+' '+t.slice(0,140));});return r;}
-function dataURLtoBlob(u){var p=u.split(','),bin=atob(p[1]),n=bin.length,a=new Uint8Array(n);while(n--)a[n]=bin.charCodeAt(n);return new Blob([a],{type:'image/jpeg'});}
-function storeAll(){
-  if(!REMOTE)return dbAll();
-  return fetch(SB+'/rest/v1/works?select=*',{headers:sbHead()}).then(sbOk).then(function(r){return r.json();}).then(function(rows){
-    var out={};rows.forEach(function(w){out[w.slot]={title:w.title,artist:w.artist,year:w.year,medium:w.medium,desc:w.description,img:w.image_url};});return out;});
-}
-// v.img is either an existing URL or a fresh data: URL that still needs uploading; resolves to the saved record
-function storeSave(i,v){
-  if(!REMOTE)return dbPut(i,v).then(function(){return v;});
-  var up=Promise.resolve(v.img);
-  if(/^data:/.test(v.img)){
-    var path='slot-'+i+'-'+Date.now()+'.jpg';
-    up=needToken().then(function(t){return fetch(SB+'/storage/v1/object/'+BUCKET+'/'+path,{method:'POST',headers:sbHead({'Content-Type':'image/jpeg'},t),body:dataURLtoBlob(v.img)});})
-      .then(sbOk).then(function(){return SB+'/storage/v1/object/public/'+BUCKET+'/'+path;});
-  }
-  return Promise.all([up,needToken()]).then(function(a){var url=a[0],tok=a[1];
-    var row={slot:i,title:v.title,artist:v.artist,year:v.year,medium:v.medium,description:v.desc,image_url:url,updated_at:new Date().toISOString()};
-    return fetch(SB+'/rest/v1/works?on_conflict=slot',{method:'POST',headers:sbHead({'Content-Type':'application/json',Prefer:'resolution=merge-duplicates,return=minimal'},tok),body:JSON.stringify(row)})
-      .then(sbOk).then(function(){return {title:v.title,artist:v.artist,year:v.year,medium:v.medium,desc:v.desc,img:url};});
-  });
-}
-function storeDel(i){
-  if(!REMOTE)return dbDel(i);
-  return needToken().then(function(t){return fetch(SB+'/rest/v1/works?slot=eq.'+i,{method:'DELETE',headers:sbHead({},t)});}).then(sbOk);
-}
-var dbp=null;
-function db(){
-  if(dbp)return dbp;
-  dbp=new Promise(function(res,rej){try{var r=indexedDB.open('gallery3d-v1',1);
-    r.onupgradeneeded=function(){r.result.createObjectStore('works');};
-    r.onsuccess=function(){res(r.result);};r.onerror=function(){rej(r.error);};}catch(e){rej(e);}});
-  return dbp;
-}
-function dbPut(i,v){return db().then(function(d){return new Promise(function(res,rej){var t=d.transaction('works','readwrite');t.objectStore('works').put(v,i);t.oncomplete=res;t.onerror=function(){rej(t.error);};});});}
-function dbDel(i){return db().then(function(d){return new Promise(function(res){var t=d.transaction('works','readwrite');t.objectStore('works').delete(i);t.oncomplete=res;t.onerror=res;});});}
-function dbAll(){return db().then(function(d){return new Promise(function(res,rej){var out={},t=d.transaction('works','readonly'),c=t.objectStore('works').openCursor();
-  c.onsuccess=function(){var cur=c.result;if(cur){out[cur.key]=cur.value;cur.continue();}else res(out);};c.onerror=function(){rej(c.error);};});});}
-function loadImg(url){return new Promise(function(res,rej){var im=new Image();if(!/^data:/.test(url))im.crossOrigin='anonymous';im.onload=function(){res(im);};im.onerror=function(){rej(new Error('img'));};im.src=url;});}
-function fileToDataURL(file){
-  return new Promise(function(res,rej){var fr=new FileReader();fr.onload=function(){res(fr.result);};fr.onerror=function(){rej(fr.error);};fr.readAsDataURL(file);})
-  .then(loadImg).then(function(im){
-    var max=1600,w=im.naturalWidth,h=im.naturalHeight,k=Math.min(1,max/Math.max(w,h));
-    var c=document.createElement('canvas');c.width=Math.max(1,Math.round(w*k));c.height=Math.max(1,Math.round(h*k));
-    var g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.drawImage(im,0,0,c.width,c.height);
-    return c.toDataURL('image/jpeg',0.88);
-  });
-}
+repo.onAuthChange(updateAuthUI);
+function dataURLtoBlob(u){var p=u.split(','),mime=(p[0].match(/^data:([^;]+)/)||[])[1]||'image/jpeg',bin=atob(p[1]),n=bin.length,a=new Uint8Array(n);while(n--)a[n]=bin.charCodeAt(n);return new Blob([a],{type:mime});}
+function loadImg(url){return new Promise(function(res,rej){var im=new Image();if(!/^(data|blob):/.test(url))im.crossOrigin='anonymous';im.onload=function(){res(im);};im.onerror=function(){rej(new Error('img'));};im.src=url;});}
 function fileToImage(file){return new Promise(function(res,rej){var fr=new FileReader();fr.onload=function(){res(fr.result);};fr.onerror=function(){rej(fr.error);};fr.readAsDataURL(file);}).then(loadImg);}
 
 /* ---------- image editor: straighten (4 corners), white balance, tame glare. Nothing else is changed. ---------- */
@@ -369,7 +300,7 @@ function openEditor(img){
   });
 }
 function restore(){
-  return storeAll().then(function(all){
+  return repo.fetchAllArtworks().then(function(all){
     var jobs=Object.keys(all).map(function(k){var i=+k,v=all[k];if(!(i>=0&&i<N)||!v)return null;
       works[i]={title:v.title||'',artist:v.artist||'',year:v.year||'',medium:v.medium||'',desc:v.desc||'',img:v.img||null};
       drawPlacard(i);
@@ -402,16 +333,16 @@ function renderLogin(){
   var err=$('#lErr'),form=$('#lf');
   function val(){var e=$('#lEmail').value.trim(),p=$('#lPass').value;if(!/^\S+@\S+\.\S+$/.test(e)){err.textContent='請輸入 Email。';return null;}if(p.length<8){err.textContent='密碼至少 8 個字元。';return null;}return {email:e,password:p};}
   function busy(b){[].forEach.call(form.querySelectorAll('button'),function(x){x.disabled=b;});}
-  function after(j){setSess(j);return checkAdmin().then(function(ok){
+  function after(ok){
     if(ok){closeSheet();toast('已登入，可以上傳與更換作品');}
-    else{signOut();busy(false);err.textContent='這個帳號不是管理員，沒有上傳權限。';}});}
+    else{busy(false);err.style.color='';err.textContent='這個帳號不是管理員，沒有上傳權限。';}}
   function msg(e){var c=e.code||'';return c==='invalid_credentials'?'Email 或密碼不對。':c==='email_not_confirmed'?'請先點確認信裡的連結，再回來登入。':c==='user_already_exists'?'這個 Email 已經建立過帳號，請直接登入。':/rate|429/i.test(c+e.message)?'嘗試太多次，請稍後再試。':'沒有成功：'+e.message;}
-  form.onsubmit=function(ev){ev.preventDefault();err.textContent='';var v=val();if(!v)return;busy(true);
-    authPost('token?grant_type=password',v).then(after).catch(function(e){busy(false);err.textContent=msg(e);});};
+  form.onsubmit=function(ev){ev.preventDefault();err.textContent='';err.style.color='';var v=val();if(!v)return;busy(true);
+    repo.signIn(v.email,v.password).then(after).catch(function(e){busy(false);err.textContent=msg(e);});};
   sheet.onclick=function(ev){var b=ev.target.closest('button');if(!b)return;
     if(b.classList.contains('x')){closeSheet();return;}
-    if(b.dataset.a==='signup'){err.textContent='';var v=val();if(!v)return;busy(true);
-      authPost('signup',v).then(function(j){if(j.access_token)return after(j);busy(false);err.style.color='#3b6b3b';err.textContent='確認信已寄出。點信裡的連結後，回來按「登入」。';})
+    if(b.dataset.a==='signup'){err.textContent='';err.style.color='';var v=val();if(!v)return;busy(true);
+      repo.signUp(v.email,v.password).then(function(r){if(r.signedIn)return after(r.isAdmin);busy(false);err.style.color='#3b6b3b';err.textContent='確認信已寄出。點信裡的連結後，回來按「登入」。';})
         .catch(function(e){busy(false);err.style.color='';err.textContent=msg(e);});}};
 }
 function artURL(i){var m=works[i];if(m.img)return m.img;try{return SLOTS[i].art.material.map.image.toDataURL('image/jpeg',.8);}catch(e){return '';}}
@@ -451,9 +382,9 @@ function renderEdit(i){
   $('#fSlot').onchange=function(){var keep=pendingImg;renderEdit(+this.value);if(keep){pendingImg=keep;var d=$('#drop');d.classList.add('has');d.textContent='已選擇圖片';}};
   sheet.onclick=function(ev){var b=ev.target.closest('button');if(!b)return;
     if(b.classList.contains('x')||b.dataset.a==='close')closeSheet();
-    else if(b.dataset.a==='logout'){signOut();closeSheet();toast('已登出');}
+    else if(b.dataset.a==='logout'){repo.signOut();closeSheet();toast('已登出');}
     else if(b.dataset.a==='reset'){b.disabled=true;
-      storeDel(i).then(function(){works[i]=defaultMeta(i);applyImage(i,genArt(i));drawPlacard(i);afterChange(i);closeSheet();})
+      repo.deleteArtwork(i).then(function(){works[i]=defaultMeta(i);applyImage(i,genArt(i));drawPlacard(i);afterChange(i);closeSheet();})
         .catch(function(){b.disabled=false;err.textContent='移除失敗，請稍後再試。';});}};
   $('#f').onsubmit=function(ev){
     ev.preventDefault();
@@ -462,8 +393,9 @@ function renderEdit(i){
     var v={title:$('#fTitle').value.trim()||'未命名',artist:$('#fArtist').value.trim(),year:$('#fYear').value.trim(),medium:$('#fMed').value.trim(),desc:$('#fDesc').value.trim(),img:img};
     var btn=this.querySelector('button[type=submit]');btn.disabled=true;btn.textContent=REMOTE?'上傳中…':'儲存中…';err.textContent='';
     function done(saved,im){works[i]=saved;applyImage(i,im);drawPlacard(i);afterChange(i);closeSheet();}
+    var meta={title:v.title,artist:v.artist,year:v.year,medium:v.medium,desc:v.desc,img:m.img};
     loadImg(img).then(function(im){
-      return storeSave(i,v).then(function(saved){done(saved,im);},function(e){
+      return repo.saveArtwork(i,pendingImg?dataURLtoBlob(pendingImg):null,meta).then(function(saved){done(saved,im);},function(e){
         if(REMOTE){btn.disabled=false;btn.textContent='儲存並掛上';err.textContent='上傳到共用空間失敗，請稍後再試。';if(window.console)console.warn(e);}
         else{done(v,im);toast('這個瀏覽器無法儲存，重新整理後作品會消失');}
       });
@@ -512,7 +444,7 @@ window.addEventListener('orientationchange',function(){setTimeout(resize,200);})
 tourPose(0);camera.position.copy(tPos);camera.quaternion.copy(tQ);
 renderCap(0);
 updateAuthUI();
-if(REMOTE&&session)checkAdmin();
+repo.refreshAuth();
 restore().then(function(){buildStops();capIdx=-9;});
 frame();
 fade.style.opacity=0;
