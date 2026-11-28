@@ -25,24 +25,29 @@ var renderer;
 try{renderer=new THREE.WebGLRenderer({canvas:canvas,antialias:true,powerPreference:'high-performance'});}
 catch(e){fade.textContent='這個瀏覽器無法啟用 WebGL';return;}
 renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
-renderer.outputEncoding=THREE.sRGBEncoding;
+renderer.outputColorSpace=THREE.SRGBColorSpace;
 var scene=new THREE.Scene();
 scene.background=new THREE.Color(0xe9e4d8);
-scene.fog=new THREE.Fog(0xf1eee8,40,110);
+scene.fog=new THREE.Fog(lin(0xf1eee8),40,110);
 var camera=new THREE.PerspectiveCamera(60,1,0.1,120);
 camera.position.set(0,EYE,18.5);
 var maxAniso=renderer.capabilities.getMaxAnisotropy();
+// r128 had no colour management and used hex material/light colours as linear values. The hall was tuned that way,
+// so lin() keeps those exact values; images and canvases (art, placards, floor) are proper sRGB textures.
+function lin(h){return new THREE.Color().setHex(h,THREE.LinearSRGBColorSpace);}
+// r155+ lights are physical: no hidden ×π, point lights fall off with distance squared. These convert the old intensities.
+var LEG=Math.PI, PT=Math.PI*0.55, PDECAY=0; // PT/PDECAY: matched against r128 screenshots
 
-function tex(src){var t=new THREE.Texture(src);t.encoding=THREE.sRGBEncoding;t.anisotropy=maxAniso;t.needsUpdate=true;return t;}
+function tex(src){var t=new THREE.Texture(src);t.colorSpace=THREE.SRGBColorSpace;t.anisotropy=maxAniso;t.needsUpdate=true;return t;}
 function mulberry(a){return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
 
 /* ---------- room: tall nave lit from the left, with pilasters, an opening to the outside and an apse ---------- */
 (function buildRoom(){
   var len=ZF-ZB, cz=(ZF+ZB)/2, DADO=1.0, WY0=1.25, WH=4.5, WHW=1.15;
-  var wallM=new THREE.MeshLambertMaterial({color:0xe9e6df,side:THREE.DoubleSide});
-  var trim=new THREE.MeshLambertMaterial({color:0xfaf8f3}), gold=new THREE.MeshLambertMaterial({color:0xa9843f});
-  var dark=new THREE.MeshLambertMaterial({color:0x3a2a1c}), lamp=new THREE.MeshBasicMaterial({color:0xfffdf5});
-  var shade=new THREE.MeshLambertMaterial({color:0xc9c6c0});
+  var wallM=new THREE.MeshLambertMaterial({color:lin(0xe9e6df),side:THREE.DoubleSide});
+  var trim=new THREE.MeshLambertMaterial({color:lin(0xfaf8f3)}), gold=new THREE.MeshLambertMaterial({color:lin(0xa9843f)});
+  var dark=new THREE.MeshLambertMaterial({color:lin(0x3a2a1c)}), lamp=new THREE.MeshBasicMaterial({color:lin(0xfffdf5)});
+  var shade=new THREE.MeshLambertMaterial({color:lin(0xc9c6c0)});
   function box(m,w,h,d,x,y,z){var o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);o.position.set(x,y,z);scene.add(o);return o;}
   function plane(m,w,h,x,y,z,ry,rx){var o=new THREE.Mesh(new THREE.PlaneGeometry(w,h),m);o.position.set(x,y,z);if(ry)o.rotation.y=ry;if(rx)o.rotation.x=rx;scene.add(o);return o;}
   function canvas(w,h){var c=document.createElement('canvas');c.width=w;c.height=h;return c;}
@@ -70,7 +75,7 @@ function mulberry(a){return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a
   for(k=0;k<70;k++){var bx=r()*1024,by=r()*1024,rx=40+r()*150,ry=20+r()*70,bg=g.createRadialGradient(bx,by,0,bx,by,rx);
     var pale=r()>.4;bg.addColorStop(0,pale?'rgba(226,208,180,.13)':'rgba(20,13,8,.2)');bg.addColorStop(1,'rgba(0,0,0,0)');
     g.save();g.translate(bx,by);g.scale(ry/rx,1);g.translate(-bx,-by);g.fillStyle=bg;g.fillRect(bx-rx,by-rx,rx*2,rx*2);g.restore();}
-  function floorMat(w,l){var t=tex(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(w/3.6,l/3.6);return new THREE.MeshPhongMaterial({map:t,shininess:18,specular:0x2a241c});}
+  function floorMat(w,l){var t=tex(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(w/3.6,l/3.6);return new THREE.MeshPhongMaterial({map:t,shininess:18,specular:lin(0x2a241c)});}
   // --- dark panelled wainscot ---
   var cw=canvas(512,256),gw=cw.getContext('2d');r=mulberry(21);
   for(i=0;i<16;i++){gw.fillStyle='hsl('+(22+r()*8)+','+(18+r()*10)+'%,'+(14+r()*8)+'%)';gw.fillRect(i*32,0,32,256);gw.fillStyle='rgba(0,0,0,.5)';gw.fillRect(i*32,0,2,256);}
@@ -126,7 +131,7 @@ function mulberry(a){return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a
     var o=new THREE.Mesh(new THREE.ExtrudeGeometry(sh,{depth:depth,bevelEnabled:false,curveSegments:28}),m);o.rotation.y=Math.PI/2;o.position.set(x,0,0);scene.add(o);}
   doorRing(0.5,0.85,shade,-W/2-0.85);          // deep shaded reveal
   doorRing(0.2,0.07,trim,-W/2);                 // moulding on the hall side
-  var outside=new THREE.Mesh(new THREE.PlaneGeometry(4.4,5.2),new THREE.MeshBasicMaterial({color:0xffffff,fog:false}));
+  var outside=new THREE.Mesh(new THREE.PlaneGeometry(4.4,5.2),new THREE.MeshBasicMaterial({color:lin(0xffffff),fog:false}));
   outside.rotation.y=Math.PI/2;outside.position.set(-W/2-0.86,2.6,DOORZ);scene.add(outside);
   var sill=new THREE.Mesh(new THREE.PlaneGeometry(0.9,DOORHW*2),floorMat(0.9,DOORHW*2));sill.rotation.x=-Math.PI/2;sill.position.set(-W/2-0.43,0.003,DOORZ);scene.add(sill);
 
@@ -151,11 +156,11 @@ function mulberry(a){return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a
     var geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
     geo.setIndex(idx);geo.computeVertexNormals();return geo;
   }
-  scene.add(new THREE.Mesh(arcStrip(0,Math.PI,ZB,ZF,W/2,RISE,40,1,1),new THREE.MeshLambertMaterial({color:0xf3f1ec,side:THREE.DoubleSide})));
+  scene.add(new THREE.Mesh(arcStrip(0,Math.PI,ZB,ZF,W/2,RISE,40,1,1),new THREE.MeshLambertMaterial({color:lin(0xf3f1ec),side:THREE.DoubleSide})));
   var st=tex(cs);st.wrapS=st.wrapT=THREE.RepeatWrapping;
   var A0=Math.PI*0.34,A1=Math.PI*0.66;
   scene.add(new THREE.Mesh(arcStrip(A0,A1,ZB+1,ZF-1,W/2-0.05,RISE-0.03,12,3,(len-2)/1.1),new THREE.MeshBasicMaterial({map:st,side:THREE.DoubleSide})));
-  var ribM=new THREE.MeshLambertMaterial({color:0xfaf8f3,side:THREE.DoubleSide});
+  var ribM=new THREE.MeshLambertMaterial({color:lin(0xfaf8f3),side:THREE.DoubleSide});
   [A0,A1].forEach(function(a){box(trim,0.14,0.14,len-2,-(W/2-0.1)*Math.cos(a),H+(RISE-0.08)*Math.sin(a),cz);});
   var BAYS=[];for(var z=ZB+4;z<=ZF-2;z+=4)BAYS.push(z);            // pilaster lines: -18 … 18
   BAYS.forEach(function(z){scene.add(new THREE.Mesh(arcStrip(0,Math.PI,z-0.2,z+0.2,W/2-0.14,RISE-0.12,40,1,1),ribM));});
@@ -189,9 +194,9 @@ function mulberry(a){return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a
   // --- apse beyond the archway, also lit from the left ---
   var az=ZB-AD/2,aEnd=ZB-AD;
   var af=new THREE.Mesh(new THREE.PlaneGeometry(AW,AD),floorMat(AW,AD));af.rotation.x=-Math.PI/2;af.position.set(0,0.002,az);scene.add(af);
-  var apM=new THREE.MeshLambertMaterial({color:0xf2efe9});
+  var apM=new THREE.MeshLambertMaterial({color:lin(0xf2efe9)});
   plane(apM,AD,AH,-AW/2,AH/2,az,Math.PI/2);plane(apM,AD,AH,AW/2,AH/2,az,-Math.PI/2);plane(apM,AW,AH,0,AH/2,aEnd,0);
-  plane(new THREE.MeshLambertMaterial({color:0xf8f6f1}),AW,AD,0,AH,az,0,Math.PI/2);
+  plane(new THREE.MeshLambertMaterial({color:lin(0xf8f6f1)}),AW,AD,0,AH,az,0,Math.PI/2);
   [-1,1].forEach(function(sd){var wx=sd*AW/2;
     box(dadoMat(AD),0.05,DADO,AD,wx-sd*0.025,DADO/2,az);box(dark,0.09,0.06,AD,wx-sd*0.045,DADO+0.03,az);box(trim,0.2,0.16,AD,wx-sd*0.1,AH-0.08,az);});
   plane(winM,2.6,5.0,-AW/2+0.012,WY0+2.5,az+0.6,Math.PI/2);box(trim,0.12,0.08,2.8,-AW/2+0.06,WY0-0.03,az+0.6);
@@ -199,12 +204,12 @@ function mulberry(a){return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a
   box(dadoMat(AW),AW,DADO,0.05,0,DADO/2,aEnd+0.025);box(dark,AW,0.06,0.09,0,DADO+0.03,aEnd+0.045);box(trim,AW,0.16,0.2,0,AH-0.08,aEnd+0.1);
 
   // --- light: sun from high on the left, so the right wall is the bright one ---
-  scene.add(new THREE.AmbientLight(0xffffff,0.5));
-  scene.add(new THREE.HemisphereLight(0xffffff,0x8a7458,0.26));
-  var sun=new THREE.DirectionalLight(0xfff1dc,0.42);sun.position.set(-9,10,4);scene.add(sun);
-  [12,-4].forEach(function(z){var p=new THREE.PointLight(0xfff3dd,0.12,30,1.3);p.position.set(0,H+1.2,z);scene.add(p);});
-  var dl=new THREE.PointLight(0xfff0d6,0.25,9,1.4);dl.position.set(-W/2+1.2,2.2,DOORZ);scene.add(dl);
-  var ap=new THREE.PointLight(0xffffff,0.4,16,1.2);ap.position.set(-1,4.6,az);scene.add(ap);
+  scene.add(new THREE.AmbientLight(lin(0xffffff),0.5*LEG));
+  scene.add(new THREE.HemisphereLight(lin(0xffffff),lin(0x8a7458),0.26*LEG));
+  var sun=new THREE.DirectionalLight(lin(0xfff1dc),0.42*LEG);sun.position.set(-9,10,4);scene.add(sun);
+  [12,-4].forEach(function(z){var p=new THREE.PointLight(lin(0xfff3dd),0.12*PT,30,PDECAY);p.position.set(0,H+1.2,z);scene.add(p);});
+  var dl=new THREE.PointLight(lin(0xfff0d6),0.25*PT,9,PDECAY);dl.position.set(-W/2+1.2,2.2,DOORZ);scene.add(dl);
+  var ap=new THREE.PointLight(lin(0xffffff),0.4*PT,16,PDECAY);ap.position.set(-1,4.6,az);scene.add(ap);
 })();
 
 /* ---------- generative placeholder art ---------- */
@@ -260,7 +265,7 @@ var glowTex=(function(){var c=document.createElement('canvas');c.width=c.height=
   if(!('filter' in g)){var gr=g.createRadialGradient(128,128,60,128,128,128);gr.addColorStop(0,'rgba(40,28,12,.35)');gr.addColorStop(1,'rgba(40,28,12,0)');g.fillStyle=gr;g.fillRect(0,0,256,256);}
   return tex(c);})();
 var unitPlane=new THREE.PlaneGeometry(1,1), unitBox=new THREE.BoxGeometry(1,1,0.08);
-var frameMat=new THREE.MeshPhongMaterial({color:0x2a2019,shininess:40,specular:0x3a3026}), lipMat=new THREE.MeshLambertMaterial({color:0xa9843f}), matMat=new THREE.MeshBasicMaterial({color:0xfaf7f0});
+var frameMat=new THREE.MeshPhongMaterial({color:lin(0x2a2019),shininess:40,specular:lin(0x3a3026)}), lipMat=new THREE.MeshLambertMaterial({color:lin(0xa9843f)}), matMat=new THREE.MeshBasicMaterial({color:lin(0xfaf7f0)});
 var works=[], pickables=[];
 
 function defaultMeta(i){return {title:'示範作品 '+('0'+(i+1)).slice(-2),artist:'尚未命名',year:'',medium:'程式生成圖像',desc:DEF_DESC,img:null};}
@@ -277,7 +282,7 @@ SLOTS.forEach(function(s,i){
   s.lip=new THREE.Mesh(unitBox,lipMat);s.lip.position.z=0.045;
   s.frame=new THREE.Mesh(unitBox,frameMat);s.frame.position.z=0.05;
   s.mat=new THREE.Mesh(unitPlane,matMat);s.mat.position.z=0.092;
-  s.art=new THREE.Mesh(unitPlane,new THREE.MeshBasicMaterial({color:0xffffff}));s.art.position.z=0.096;s.art.userData.slot=i;
+  s.art=new THREE.Mesh(unitPlane,new THREE.MeshBasicMaterial({color:lin(0xffffff)}));s.art.position.z=0.096;s.art.userData.slot=i;
   s.pc=document.createElement('canvas');s.pc.width=512;s.pc.height=320;
   s.plac=new THREE.Mesh(new THREE.PlaneGeometry(0.44,0.275),new THREE.MeshBasicMaterial({map:tex(s.pc)}));
   s.plac.userData.slot=i;
