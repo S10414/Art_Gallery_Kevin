@@ -1,38 +1,18 @@
 // 展廳建築：挑高筒形拱頂與天窗、白色壁柱、深色木腰牆、舊木地板、左側落地拱窗與戶外開口、盡頭的後殿。
 // 全部用程式產生幾何與貼圖，不載入外部模型。
 import * as THREE from 'three';
-import { W, H, RISE, ZF, ZB, AR, ASP, AW, AD, AH, DOORZ, DOORHW, DOORSP, WINZ } from '../constants.js';
+import { W, H, RISE, ZF, ZB, AR, ASP, AW, AD, AH, DOORZ, DOORHW, DOORSP, WINZ, WALL_T, WIN_Y0, WIN_H, WIN_HW } from '../constants.js';
 import { tex, lin, mulberry } from './textures.js';
 
-// r155 起燈光改為物理單位：環境光／半球光／平行光少了內建的 ×π，點光源改成依距離平方衰減。
-// LEG 補回 ×π；PT 與 PDECAY 是對照 r128 截圖調出來的點光源換算值。
-const LEG = Math.PI, PT = Math.PI * 0.55, PDECAY = 0;
-
-// 陽光從左上方照進來：光每下降 1 公尺，在地上往右（x）走 KX、往深處（z）走 KZ。
-// KX = 1 讓地上的光影和窗戶 1:1（等長）。
-const KX = 1, KZ = -0.22;
-
-// 在牆 x = wallX 上、中心 z = zc、半寬 hw、從高度 y0 到 y1 的窗，投在地上的光影
-export function sunPatch(parent, wallX, zc, hw, y0, y1, texture, opacity) {
-  const P = (z, yy) => [wallX + yy * KX, 0.008, z + yy * KZ];
-  const a = P(zc + hw, y0), b = P(zc - hw, y0), c = P(zc - hw, y1), d = P(zc + hw, y1);
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(a.concat(b, c, d), 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2));
-  geo.setIndex([0, 1, 2, 0, 2, 3]);
-  const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
-    map: texture, transparent: true, opacity, blending: THREE.AdditiveBlending,
-    depthWrite: false, side: THREE.DoubleSide, fog: false
-  }));
-  parent.add(mesh);
-  return mesh;
-}
-
-// 建好整個展廳，加進 scene，並回傳包住所有物件的 Group
+// 建好整個展廳，加進 scene。回傳：
+//   root      包住所有物件的 Group
+//   apertures 陽光可以照進來的開口（窗與通往中庭的拱門），給 LightingRig 投影地上與右牆的光影
+//   glazing   窗玻璃與天窗的材質（入夜後要跟著變暗）
+// 燈光由 lighting/lightingRig.js 負責。
 export function buildRoom(scene) {
   const root = new THREE.Group();
   root.name = 'gallery-room';
-  var len=ZF-ZB, cz=(ZF+ZB)/2, DADO=1.0, WY0=1.25, WH=4.5, WHW=1.15;
+  var len=ZF-ZB, cz=(ZF+ZB)/2, DADO=1.0, WY0=WIN_Y0, WH=WIN_H, WHW=WIN_HW, apertures=[];
   var wallM=new THREE.MeshLambertMaterial({color:lin(0xe9e6df),side:THREE.DoubleSide});
   var trim=new THREE.MeshLambertMaterial({color:lin(0xfaf8f3)}), gold=new THREE.MeshLambertMaterial({color:lin(0xa9843f)});
   var dark=new THREE.MeshLambertMaterial({color:lin(0x3a2a1c)}), lamp=new THREE.MeshBasicMaterial({color:lin(0xfffdf5)});
@@ -95,6 +75,10 @@ export function buildRoom(scene) {
     if(withBars){t.globalCompositeOperation='destination-out';t.strokeStyle='#000';t.save();archPath(t);t.clip();bars(t,1.5);t.restore();}
     if('filter' in q)q.filter='blur(7px)';q.drawImage(tmp,12,12,360,744);return tex(cv);}
   var sunBars=sunTex(true);
+  // 拱門的光：同樣的拱形但沒有窗格，比例照門洞（寬 2·DOORHW、高 DOORSP+DOORHW）
+  var sunDoor=(function(){var w=384,h=Math.round(384*(DOORSP+DOORHW)/(2*DOORHW)),cv=canvas(w,h),q=cv.getContext('2d'),tmp=canvas(w,h),t=tmp.getContext('2d'),rr=w/2-8;
+    t.beginPath();t.moveTo(8,h);t.lineTo(8,rr+8);t.arc(w/2,rr+8,rr,Math.PI,0,false);t.lineTo(w-8,h);t.closePath();t.fillStyle='rgb(255,236,205)';t.fill();
+    if('filter' in q)q.filter='blur(7px)';q.drawImage(tmp,12,12,w-24,h-12);return tex(cv);})();
   // --- skylight glazing ---
   var cs=canvas(256,256),gs=cs.getContext('2d');gs.fillStyle='#ffffff';gs.fillRect(0,0,256,256);gs.strokeStyle='#d9dad6';gs.lineWidth=8;
   gs.strokeRect(0,0,256,256);gs.lineWidth=4;gs.beginPath();gs.moveTo(128,0);gs.lineTo(128,256);gs.moveTo(0,128);gs.lineTo(256,128);gs.stroke();
@@ -110,11 +94,9 @@ export function buildRoom(scene) {
   function doorRing(grow,depth,m,x){var sh=new THREE.Shape();doorPath(sh,grow);sh.lineTo(-DOORZ+DOORHW,0);
     sh.lineTo(-DOORZ+DOORHW,DOORSP);sh.absarc(-DOORZ,DOORSP,DOORHW,0,Math.PI,false);sh.lineTo(-DOORZ-DOORHW,0);sh.lineTo(-DOORZ-DOORHW-grow,0);
     var o=new THREE.Mesh(new THREE.ExtrudeGeometry(sh,{depth:depth,bevelEnabled:false,curveSegments:28}),m);o.rotation.y=Math.PI/2;o.position.set(x,0,0);root.add(o);}
-  doorRing(0.5,0.85,shade,-W/2-0.85);          // deep shaded reveal
+  doorRing(0.5,WALL_T,shade,-W/2-WALL_T);       // 門洞內側（牆厚）
   doorRing(0.2,0.07,trim,-W/2);                 // moulding on the hall side
-  var outside=new THREE.Mesh(new THREE.PlaneGeometry(4.4,5.2),new THREE.MeshBasicMaterial({color:lin(0xffffff),fog:false}));
-  outside.rotation.y=Math.PI/2;outside.position.set(-W/2-0.86,2.6,DOORZ);root.add(outside);
-  var sill=new THREE.Mesh(new THREE.PlaneGeometry(0.9,DOORHW*2),floorMat(0.9,DOORHW*2));sill.rotation.x=-Math.PI/2;sill.position.set(-W/2-0.43,0.003,DOORZ);root.add(sill);
+  var sill=new THREE.Mesh(new THREE.PlaneGeometry(WALL_T,DOORHW*2),floorMat(WALL_T,DOORHW*2));sill.rotation.x=-Math.PI/2;sill.position.set(-W/2-WALL_T/2,0.003,DOORZ);root.add(sill);
 
   // --- end walls with lunettes; the far one has an archway into the apse ---
   function endShape(hole){
@@ -140,7 +122,8 @@ export function buildRoom(scene) {
   root.add(new THREE.Mesh(arcStrip(0,Math.PI,ZB,ZF,W/2,RISE,40,1,1),new THREE.MeshLambertMaterial({color:lin(0xf3f1ec),side:THREE.DoubleSide})));
   var st=tex(cs);st.wrapS=st.wrapT=THREE.RepeatWrapping;
   var A0=Math.PI*0.34,A1=Math.PI*0.66;
-  root.add(new THREE.Mesh(arcStrip(A0,A1,ZB+1,ZF-1,W/2-0.05,RISE-0.03,12,3,(len-2)/1.1),new THREE.MeshBasicMaterial({map:st,side:THREE.DoubleSide})));
+  var skyM=new THREE.MeshBasicMaterial({map:st,side:THREE.DoubleSide});
+  root.add(new THREE.Mesh(arcStrip(A0,A1,ZB+1,ZF-1,W/2-0.05,RISE-0.03,12,3,(len-2)/1.1),skyM));
   var ribM=new THREE.MeshLambertMaterial({color:lin(0xfaf8f3),side:THREE.DoubleSide});
   [A0,A1].forEach(function(a){box(trim,0.14,0.14,len-2,-(W/2-0.1)*Math.cos(a),H+(RISE-0.08)*Math.sin(a),cz);});
   var BAYS=[];for(var z=ZB+4;z<=ZF-2;z+=4)BAYS.push(z);            // pilaster lines: -18 … 18
@@ -166,7 +149,8 @@ export function buildRoom(scene) {
   });
   // tall windows on the sunny wall only, each with its pool of light; the doorway throws a bigger one
   WINZ.forEach(function(wz){plane(winM,WHW*2,WH,-W/2+0.012,WY0+WH/2,wz,Math.PI/2);box(trim,0.12,0.08,WHW*2+0.2,-W/2+0.06,WY0-0.03,wz);
-    sunPatch(root,-W/2,wz,WHW,WY0,WY0+WH,sunBars,0.85);});
+    apertures.push({name:'window',wallX:-W/2,z:wz,hw:WHW,y0:WY0,y1:WY0+WH,texture:sunBars,room:{xMax:W/2,zMin:ZB,zMax:ZF,h:H}});});
+  apertures.push({name:'door',wallX:-W/2,z:DOORZ,hw:DOORHW,y0:0,y1:DOORSP+DOORHW,texture:sunDoor,room:{xMax:W/2,zMin:ZB,zMax:ZF,h:H}});
   box(trim,W,0.16,0.26,0,H-0.08,ZF-0.13);box(trim,W,0.16,0.26,0,H-0.08,ZB+0.13);
   [-1,1].forEach(function(sd){var l=(W/2-AR-0.32),x=sd*(AR+0.32+l/2);box(dadoMat(l),l,DADO,0.05,x,DADO/2,ZB+0.03);box(dark,l,0.06,0.09,x,DADO+0.03,ZB+0.05);
     var l2=(AW/2-AR-0.32),x2=sd*(AR+0.32+l2/2);box(dadoMat(l2),l2,DADO,0.05,x2,DADO/2,ZB-0.03);box(dark,l2,0.06,0.09,x2,DADO+0.03,ZB-0.05);});
@@ -181,16 +165,9 @@ export function buildRoom(scene) {
   [-1,1].forEach(function(sd){var wx=sd*AW/2;
     box(dadoMat(AD),0.05,DADO,AD,wx-sd*0.025,DADO/2,az);box(dark,0.09,0.06,AD,wx-sd*0.045,DADO+0.03,az);box(trim,0.2,0.16,AD,wx-sd*0.1,AH-0.08,az);});
   plane(winM,2.6,5.0,-AW/2+0.012,WY0+2.5,az+0.6,Math.PI/2);box(trim,0.12,0.08,2.8,-AW/2+0.06,WY0-0.03,az+0.6);
-  sunPatch(root,-AW/2,az+0.6,1.3,WY0,WY0+4.7,sunBars,0.85);
+  apertures.push({name:'apse-window',wallX:-AW/2,z:az+0.6,hw:1.3,y0:WY0,y1:WY0+5.0,texture:sunBars,room:{xMax:AW/2,zMin:ZB-AD,zMax:ZB,h:AH}});
   box(dadoMat(AW),AW,DADO,0.05,0,DADO/2,aEnd+0.025);box(dark,AW,0.06,0.09,0,DADO+0.03,aEnd+0.045);box(trim,AW,0.16,0.2,0,AH-0.08,aEnd+0.1);
 
-  // --- light: sun from high on the left, so the right wall is the bright one ---
-  root.add(new THREE.AmbientLight(lin(0xffffff),0.5*LEG));
-  root.add(new THREE.HemisphereLight(lin(0xffffff),lin(0x8a7458),0.26*LEG));
-  var sun=new THREE.DirectionalLight(lin(0xfff1dc),0.42*LEG);sun.position.set(-9,10,4);root.add(sun);
-  [12,-4].forEach(function(z){var p=new THREE.PointLight(lin(0xfff3dd),0.12*PT,30,PDECAY);p.position.set(0,H+1.2,z);root.add(p);});
-  var dl=new THREE.PointLight(lin(0xfff0d6),0.25*PT,9,PDECAY);dl.position.set(-W/2+1.2,2.2,DOORZ);root.add(dl);
-  var ap=new THREE.PointLight(lin(0xffffff),0.4*PT,16,PDECAY);ap.position.set(-1,4.6,az);root.add(ap);
   scene.add(root);
-  return root;
+  return { root, apertures, glazing: [winM, skyM] };
 }

@@ -1,7 +1,8 @@
-// 2D 介面：導覽說明卡、自由走動的提示與熱點、作品資訊／上傳表單／管理員登入的側邊面板、右上按鈕。
+// 2D 介面：導覽說明卡、自由走動的提示與熱點、作品資訊／上傳表單／管理員登入的側邊面板、右上按鈕、時間滑桿。
 import * as THREE from 'three';
-import { N } from '../constants.js';
+import { N, SLOTS, isSculpture } from '../constants.js';
 import { works, defaultMeta, isDefaultDesc, genArt, applyImage, drawPlacard } from '../scene/frames.js';
+import { placeModel, refit, showFallback, inspectGlb, DEFAULT_SIZE } from '../scene/sculptures.js';
 import { openCalibrator, isCalibrating, cancelCalibration } from '../calibration/calibratorUI.js';
 
 const $ = s => document.querySelector(s);
@@ -22,14 +23,14 @@ function fileToImage(file) {
   return loadImg(url).finally(() => URL.revokeObjectURL(url));
 }
 
-export function createPanels({ repo, frames, camera, getNav }) {
+export function createPanels({ repo, frames, camera, getNav, solar, onSceneChange = () => {} }) {
   const html = document.documentElement;
   const isTouch = (window.matchMedia && matchMedia('(pointer:coarse)').matches) || ('ontouchstart' in window);
   if (isTouch) html.classList.add('touch');
   const cap = $('#cap'), hint = $('#hint'), prog = $('#bar-prog'), sheet = $('#sheet'), veil = $('#veil');
   let capIdx = -9, hintT = null, sheetOpen = false, lastFocus = null, VW = 1, VH = 1;
-  // 上傳表單中已校正、還沒存的圖片
-  let pending = null; // { blob, url }
+  // 上傳表單中選好、還沒存的檔案
+  let pending = null; // 畫作 { kind:'image', blob, url }；雕塑 { kind:'glb', blob, url, model, triangles, bytes }
   const nav = () => getNav();
   const canEdit = () => repo.canEdit();
 
@@ -47,11 +48,16 @@ export function createPanels({ repo, frames, camera, getNav }) {
     const st = nav().stopAt(idx);
     if (st.slot === -1) {
       cap.innerHTML = '<div class="no">ENTRANCE</div><h2>歡迎來到展間</h2><p>向下滑動，鏡頭會帶你沿著長廊走過 ' + N + ' 件作品，最後穿過拱門。也可以切到「自由走動」自己逛。</p><div class="row"><button class="btn gold" data-a="start">開始導覽 ↓</button></div>';
+    } else if (st.slot === -3) {
+      cap.innerHTML = '<div class="no">COURTYARD</div><h2>走出拱門，到雕塑中庭</h2><p>拱門外是一座迴廊環繞的中庭，正中間是主雕塑。光線會隨著你所在地的時間變化。</p><div class="row"><button class="btn gold" data-a="next">走出去 ↓</button></div>';
+    } else if (st.slot === -4) {
+      cap.innerHTML = '<div class="no">BACK INSIDE</div><h2>回到展廳</h2><p>從中庭回頭看，是展廳的拱門。繼續往下，看完右牆最後兩件作品與後殿。</p><div class="row"><button class="btn gold" data-a="next">回到展廳 ↓</button></div>';
     } else if (st.slot === -2) {
       cap.innerHTML = '<div class="no">END</div><h2>導覽結束</h2><p>回頭看看整個展廳，或是自己走一圈、把作品換成你的。</p><div class="row"><button class="btn gold" data-a="free">自由走動</button><button class="btn" data-a="top">回到入口</button></div>';
     } else {
       const m = works[st.slot];
-      cap.innerHTML = '<div class="no">' + two(st.slot + 1) + ' / ' + two(N) + '</div><h2>' + esc(m.title || '未命名') + '</h2><div class="by">' + esc([m.artist, m.year, m.medium].filter(Boolean).join(' · ')) + '</div><p>' + esc(m.desc) + '</p>' +
+      cap.innerHTML = '<div class="no">' + two(st.slot + 1) + ' / ' + two(N) + (isSculpture(st.slot) ? ' · 中庭雕塑' : '') + '</div><h2>' + esc(m.title || '未命名') + '</h2><div class="by">' + esc([m.artist, m.year, m.medium].filter(Boolean).join(' · ')) + '</div><p>' + esc(m.desc) + '</p>' +
+        (isSculpture(st.slot) ? '<div class="tip">← 左右拖曳畫面，繞著雕塑看 →</div>' : '') +
         '<div class="row"><button class="btn" data-a="info" data-i="' + st.slot + '">作品資訊</button>' + (canEdit() ? '<button class="btn" data-a="edit" data-i="' + st.slot + '">更換作品</button>' : '') + '</div>';
     }
   }
@@ -59,6 +65,7 @@ export function createPanels({ repo, frames, camera, getNav }) {
     const b = ev.target.closest('button'); if (!b) return;
     const a = b.dataset.a;
     if (a === 'start') nav().goStop(1);
+    else if (a === 'next') nav().goStop(nav().curStop() + 1);
     else if (a === 'free') nav().setMode('free');
     else if (a === 'top') nav().goStop(0);
     else if (a === 'info') openSheet(+b.dataset.i, false);
@@ -196,13 +203,15 @@ export function createPanels({ repo, frames, camera, getNav }) {
 
   // 資訊面板的預覽圖：已上傳的用原圖，示範畫用 canvas
   function artURL(i) {
+    if (isSculpture(i)) return '';
     if (works[i].img) return works[i].img;
     try { return frames[i].art.material.map.image.toDataURL('image/jpeg', 0.8); } catch { return ''; }
   }
   function renderView(i) {
     const m = works[i];
-    sheet.innerHTML = '<button class="x" aria-label="關閉">×</button><img class="pv" alt="" src="' + artURL(i) + '">' +
-      '<div class="no">作品 ' + two(i + 1) + '</div><h3>' + esc(m.title || '未命名') + '</h3>' +
+    const pv = isSculpture(i) ? '<div class="pv3d">3D 雕塑 · 在中庭可以繞著它看</div>' : '<img class="pv" alt="" src="' + artURL(i) + '">';
+    sheet.innerHTML = '<button class="x" aria-label="關閉">×</button>' + pv +
+      '<div class="no">' + (isSculpture(i) ? '中庭雕塑 ' : '作品 ') + two(i + 1) + '</div><h3>' + esc(m.title || '未命名') + '</h3>' +
       '<div class="by">' + esc([m.artist, m.year].filter(Boolean).join(' · ')) + '</div><div class="med">' + esc(m.medium) + '</div>' +
       '<p class="desc">' + esc(m.desc) + '</p><div class="acts">' + (canEdit() ? '<button class="b" data-a="edit">更換／編輯作品</button>' : '') + '<button class="b o" data-a="close">關閉</button></div>';
     sheet.onclick = ev => {
@@ -213,39 +222,63 @@ export function createPanels({ repo, frames, camera, getNav }) {
 
   function afterChange(i) { nav().rebuild(); refreshCaption(); if (nav().mode === 'tour') nav().goToSlot(i); }
 
+  function slotLabel(k) {
+    if (isSculpture(k)) return '中庭雕塑 ' + (k + 1) + (k === SLOTS.findIndex(x => x.type === 'sculpture') ? '（正對拱門的主雕塑）' : '');
+    return '第 ' + (k + 1) + ' 號畫框' + (SLOTS[k].wall === 'E' ? '（端牆大幅）' : '');
+  }
+  const mb = n => (n / 1048576).toFixed(1) + ' MB', wan = n => n >= 10000 ? (n / 10000).toFixed(1) + ' 萬' : String(n);
+
   function renderEdit(i) {
-    const m = works[i], isDef = !m.img && isDefaultDesc(m.desc);
+    const m = works[i], isDef = !m.img && isDefaultDesc(m.desc), sculpt = isSculpture(i);
+    if (pending && (pending.kind === 'glb') !== sculpt) setPending(null); // 換到不同種類的位置時，丟掉選好的檔案
     let opts = '';
-    for (let k = 0; k < N; k++) opts += '<option value="' + k + '"' + (k === i ? ' selected' : '') + '>第 ' + (k + 1) + ' 號畫框' + (k === N - 1 ? '（端牆大幅）' : '') + (works[k].img ? ' · 已掛你的作品' : '') + '</option>';
-    sheet.innerHTML = '<button class="x" aria-label="關閉">×</button><div class="no">上傳作品</div><h3>掛上你的作品</h3>' +
-      '<form id="f" novalidate><label for="fSlot">畫框位置</label><select id="fSlot">' + opts + '</select>' +
-      '<label>作品圖片</label><div class="drop' + (m.img ? ' has' : '') + '" id="drop" role="button" tabindex="0">' + (m.img ? '已有圖片，點這裡可更換' : '點這裡選擇圖片（JPG／PNG）') + '</div>' +
-      '<input type="file" id="fFile" accept="image/*" hidden>' +
+    for (let k = 0; k < N; k++) opts += '<option value="' + k + '"' + (k === i ? ' selected' : '') + '>' + slotLabel(k) + (works[k].img ? ' · 已有作品' : '') + '</option>';
+    const what = sculpt ? '3D 模型' : '作品圖片';
+    const emptyText = sculpt ? '點這裡選擇 3D 模型（.glb，最多 15 MB、15 萬個三角面）' : '點這裡選擇圖片（JPG／PNG）';
+    sheet.innerHTML = '<button class="x" aria-label="關閉">×</button><div class="no">上傳作品</div><h3>' + (sculpt ? '放上你的雕塑' : '掛上你的作品') + '</h3>' +
+      '<form id="f" novalidate><label for="fSlot">位置</label><select id="fSlot">' + opts + '</select>' +
+      '<label>' + what + '</label><div class="drop' + (m.img ? ' has' : '') + '" id="drop" role="button" tabindex="0">' + (m.img ? '已有' + what + '，點這裡可更換' : emptyText) + '</div>' +
+      '<input type="file" id="fFile" accept="' + (sculpt ? '.glb,model/gltf-binary' : 'image/*') + '" hidden>' +
+      (sculpt ? '<div class="two"><div><label for="fSize">展示尺寸（最長邊，公尺）</label><input type="text" inputmode="decimal" id="fSize" value="' + esc(m.size || DEFAULT_SIZE) + '"></div>' +
+        '<div><label for="fYaw">旋轉角度（度）</label><input type="text" inputmode="decimal" id="fYaw" value="' + esc(m.yaw || 0) + '"></div></div>' : '') +
       '<label for="fTitle">標題</label><input type="text" id="fTitle" maxlength="60" value="' + esc(isDef ? '' : m.title) + '" placeholder="作品名稱">' +
       '<div class="two"><div><label for="fArtist">作者</label><input type="text" id="fArtist" maxlength="40" value="' + esc(isDef ? '' : m.artist) + '"></div>' +
       '<div><label for="fYear">年份</label><input type="text" id="fYear" maxlength="20" value="' + esc(m.year) + '"></div></div>' +
-      '<label for="fMed">媒材／尺寸</label><input type="text" id="fMed" maxlength="60" value="' + esc(isDef ? '' : m.medium) + '" placeholder="例：壓克力、畫布，60 × 80 cm">' +
+      '<label for="fMed">媒材／尺寸</label><input type="text" id="fMed" maxlength="60" value="' + esc(isDef ? '' : m.medium) + '" placeholder="' + (sculpt ? '例：青銅、手機 LiDAR 掃描' : '例：壓克力、畫布，60 × 80 cm') + '">' +
       '<label for="fDesc">作品介紹</label><textarea id="fDesc" maxlength="600" placeholder="這件作品想說什麼？">' + esc(isDef ? '' : m.desc) + '</textarea>' +
       '<div class="err" id="fErr" role="alert"></div>' +
-      '<div class="acts"><button class="b" type="submit">儲存並掛上</button><button class="b o" type="button" data-a="close">取消</button>' +
+      '<div class="acts"><button class="b" type="submit">' + (sculpt ? '儲存並放上台座' : '儲存並掛上') + '</button><button class="b o" type="button" data-a="close">取消</button>' +
       (isDef ? '' : '<button class="b t" type="button" data-a="reset">恢復示範作品</button>') + (repo.isRemote ? '<button class="b t" type="button" data-a="logout">登出</button>' : '') + '</div></form>' +
-      '<p class="note">' + (repo.isRemote ? '作品會存到共用空間，所有打開這個網站的人都看得到。' : '作品只存在你這台裝置的瀏覽器裡，其他人打開這個頁面看不到，換裝置或清除瀏覽資料後也會消失。') + '</p>';
+      '<p class="note">' + (sculpt ? '模型會自動縮放到展示尺寸、置中並放在台座上。手機掃描（Polycam、Luma）匯出的 .glb 可以直接用；Draco 壓縮的檔案也可以。' : '') +
+      (repo.isRemote ? '作品會存到共用空間，所有打開這個網站的人都看得到。' : '作品只存在你這台裝置的瀏覽器裡，其他人打開這個頁面看不到，換裝置或清除瀏覽資料後也會消失。') + '</p>';
     const file = $('#fFile'), drop = $('#drop'), err = $('#fErr');
-    const idleText = () => pending ? '已選擇圖片，點這裡可重選' : m.img ? '已有圖片，點這裡可更換' : '點這裡選擇圖片（JPG／PNG）';
-    if (pending) { drop.classList.add('has'); drop.textContent = '已選擇圖片'; }
+    const idleText = () => pending ? '已選擇檔案，點這裡可重選' : m.img ? '已有' + what + '，點這裡可更換' : emptyText;
+    if (pending) { drop.classList.add('has'); drop.textContent = pending.label || '已選擇檔案'; }
     drop.onclick = () => file.click();
     drop.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); file.click(); } };
-    file.onchange = () => {
+    file.onchange = async () => {
       const f = file.files && file.files[0]; if (!f) return;
-      err.textContent = ''; drop.textContent = '處理中…';
+      err.textContent = ''; file.value = '';
+      if (sculpt) {
+        if (!/\.glb$/i.test(f.name)) { err.textContent = '請選擇 .glb 檔（glTF 二進位格式）。'; return; }
+        drop.textContent = '檢查模型中…';
+        try {
+          const r = await inspectGlb(f);
+          if (!r.ok) { drop.textContent = idleText(); err.textContent = r.message; return; }
+          const blob = new Blob([f], { type: 'model/gltf-binary' });
+          setPending({ kind: 'glb', blob, url: URL.createObjectURL(blob), model: r.model, triangles: r.triangles, bytes: r.bytes, label: '已選擇：' + f.name + ' · ' + mb(r.bytes) + ' · ' + wan(r.triangles) + ' 個三角面' });
+          drop.classList.add('has'); drop.textContent = pending.label;
+        } catch (e) { console.warn(e); drop.textContent = idleText(); err.textContent = '這個檔案讀不出來，請確認是有效的 .glb。'; }
+        return;
+      }
+      drop.textContent = '處理中…';
       fileToImage(f).then(openCalibrator).then(blob => {
-        file.value = '';
         if (!blob) { drop.textContent = idleText(); return; }
-        setPending({ blob, url: URL.createObjectURL(blob) });
-        drop.classList.add('has'); drop.textContent = '已校正：' + f.name;
-      }).catch(() => { setPending(null); drop.textContent = '點這裡選擇圖片（JPG／PNG）'; err.textContent = '這個檔案讀不出來，請換一張 JPG 或 PNG。'; });
+        setPending({ kind: 'image', blob, url: URL.createObjectURL(blob), label: '已校正：' + f.name });
+        drop.classList.add('has'); drop.textContent = pending.label;
+      }).catch(() => { setPending(null); drop.textContent = emptyText; err.textContent = '這個檔案讀不出來，請換一張 JPG 或 PNG。'; });
     };
-    // 換畫框位置時保留已校正的圖片
+    // 換位置時保留已選好的同類檔案
     $('#fSlot').onchange = e => renderEdit(+e.target.value);
     sheet.onclick = ev => {
       const b = ev.target.closest('button'); if (!b) return;
@@ -253,25 +286,60 @@ export function createPanels({ repo, frames, camera, getNav }) {
       else if (b.dataset.a === 'logout') { repo.signOut(); closeSheet(); toast('已登出'); }
       else if (b.dataset.a === 'reset') {
         b.disabled = true;
-        repo.deleteArtwork(i).then(() => { works[i] = defaultMeta(i); applyImage(i, genArt(i)); drawPlacard(i); afterChange(i); closeSheet(); })
-          .catch(() => { b.disabled = false; err.textContent = '移除失敗，請稍後再試。'; });
+        repo.deleteArtwork(i).then(() => {
+          works[i] = defaultMeta(i);
+          if (sculpt) showFallback(i); else applyImage(i, genArt(i));
+          drawPlacard(i); afterChange(i); onSceneChange(); closeSheet();
+        }).catch(() => { b.disabled = false; err.textContent = '移除失敗，請稍後再試。'; });
       }
     };
-    $('#f').onsubmit = function (ev) {
+    $('#f').onsubmit = async function (ev) {
       ev.preventDefault();
-      const img = pending ? pending.url : m.img;
-      if (!img) { err.textContent = '請先選一張作品圖片。'; return; }
-      const meta = { title: $('#fTitle').value.trim() || '未命名', artist: $('#fArtist').value.trim(), year: $('#fYear').value.trim(), medium: $('#fMed').value.trim(), desc: $('#fDesc').value.trim(), img: m.img };
-      const btn = this.querySelector('button[type=submit]');
-      const fail = t => { btn.disabled = false; btn.textContent = '儲存並掛上'; err.textContent = t; };
-      btn.disabled = true; btn.textContent = repo.isRemote ? '上傳中…' : '儲存中…'; err.textContent = '';
+      const btn = this.querySelector('button[type=submit]'), label = btn.textContent;
+      const fail = t => { btn.disabled = false; btn.textContent = label; err.textContent = t; };
+      const meta = { title: $('#fTitle').value.trim() || '未命名', artist: $('#fArtist').value.trim(), year: $('#fYear').value.trim(), medium: $('#fMed').value.trim(), desc: $('#fDesc').value.trim(), img: m.img, mediaType: sculpt ? 'glb' : 'image' };
+      if (sculpt) {
+        const size = parseFloat($('#fSize').value), yaw = parseFloat($('#fYaw').value || '0');
+        if (!(size >= 0.2 && size <= 4)) { err.textContent = '展示尺寸請填 0.2 到 4 公尺之間的數字。'; return; }
+        if (!(yaw >= -360 && yaw <= 360)) { err.textContent = '旋轉角度請填 -360 到 360 之間的數字。'; return; }
+        meta.size = size; meta.yaw = yaw;
+      }
       const blob = pending ? pending.blob : null;
-      function done(saved, im) { works[i] = saved; applyImage(i, im); drawPlacard(i); afterChange(i); closeSheet(); }
-      loadImg(img).then(im => repo.saveArtwork(i, blob, meta).then(saved => done(saved, im), e => {
-        if (repo.isRemote) { fail('上傳到共用空間失敗，請稍後再試。'); console.warn(e); }
-        else { done({ ...meta, img }, im); pending = null; toast('這個瀏覽器無法儲存，重新整理後作品會消失'); }
-      }), () => fail('圖片載入失敗，請再選一次。'));
+      if (!blob && !m.img) { err.textContent = sculpt ? '請先選一個 .glb 模型。' : '請先選一張作品圖片。'; return; }
+      btn.disabled = true; btn.textContent = repo.isRemote ? '上傳中…' : '儲存中…'; err.textContent = '';
+      let im = null;
+      try { if (!sculpt) im = await loadImg(pending ? pending.url : m.img); }
+      catch { return fail('圖片載入失敗，請再選一次。'); }
+      const show = () => {
+        if (!sculpt) applyImage(i, im);
+        else if (pending) placeModel(i, pending.model, meta);
+        else refit(i, meta);
+      };
+      try {
+        const saved = await repo.saveArtwork(i, blob, meta);
+        works[i] = saved; show();
+      } catch (e) {
+        if (repo.isRemote) { console.warn(e); return fail('上傳到共用空間失敗，請稍後再試。'); }
+        works[i] = { ...meta, img: pending ? pending.url : m.img }; show(); pending = null; toast('這個瀏覽器無法儲存，重新整理後作品會消失');
+      }
+      drawPlacard(i); afterChange(i); onSceneChange(); closeSheet();
     };
+  }
+
+  /* ---------- 時間滑桿（策展預覽用；網址加 ?time=17.5 也可以） ---------- */
+  const clock = $('#clock'), timebox = $('#timebox'), range = $('#tRange'), tLabel = $('#tLabel');
+  const hhmm = h => { const t = Math.round(h * 60) % 1440; return two(Math.floor(t / 60)) + ':' + two(t % 60); };
+  if (solar && clock) {
+    solar.subscribe(st => {
+      clock.textContent = (st.elevation > 0 ? '☀' : '☾') + ' ' + hhmm(st.hour);
+      clock.title = solar.live ? '依照現在時間的光線' : '預覽中的時間';
+      clock.classList.toggle('preview', !solar.live);
+      range.value = st.hour; tLabel.textContent = hhmm(st.hour) + (solar.live ? '（現在）' : '');
+    });
+    clock.onclick = () => { timebox.hidden = !timebox.hidden; };
+    range.oninput = () => solar.setTime(+range.value);
+    $('#tNow').onclick = () => solar.setTime(null);
+    $('#tClose').onclick = () => { timebox.hidden = true; };
   }
 
   const isBlocked = () => sheetOpen || isCalibrating();

@@ -1,9 +1,9 @@
 -- 線上展間：共用儲存設定（所有人可看，只有管理員能上傳）
 -- 在 Supabase 專案的 SQL Editor 貼上整份執行一次即可。
 
--- 1) 作品資料表：一個畫框（slot 0–11）一筆
+-- 1) 作品資料表：一個位置一筆（slot 0–11 畫作、12–16 中庭雕塑）
 create table if not exists public.works (
-  slot        int primary key check (slot between 0 and 11),
+  slot        int primary key check (slot between 0 and 16),
   title       text not null default '' check (char_length(title)  <= 80),
   artist      text not null default '' check (char_length(artist) <= 60),
   year        text not null default '' check (char_length(year)   <= 30),
@@ -69,3 +69,23 @@ create policy "artworks: admin upload" on storage.objects for insert to authenti
   with check (bucket_id = 'artworks' and (select public.is_admin()));
 create policy "artworks: admin delete" on storage.objects for delete to authenticated
   using (bucket_id = 'artworks' and (select public.is_admin()));
+
+-- 5) 中庭雕塑（.glb）：可重複執行，舊資料不受影響
+--    image_url 存的是作品檔案網址：畫作是圖片，雕塑是 .glb
+alter table public.works add column if not exists media_type   text not null default 'image';
+alter table public.works add column if not exists yaw_deg      real not null default 0;      -- 雕塑旋轉角度（度）
+alter table public.works add column if not exists display_size real;                         -- 雕塑展示尺寸（最長邊，公尺）；null = 預設 1.4
+alter table public.works drop constraint if exists works_slot_check;
+alter table public.works add  constraint works_slot_check check (slot between 0 and 16);
+alter table public.works drop constraint if exists works_media_type_check;
+alter table public.works add  constraint works_media_type_check check (media_type in ('image', 'glb'));
+alter table public.works drop constraint if exists works_yaw_deg_check;
+alter table public.works add  constraint works_yaw_deg_check check (yaw_deg between -360 and 360);
+alter table public.works drop constraint if exists works_display_size_check;
+alter table public.works add  constraint works_display_size_check check (display_size is null or display_size between 0.2 and 4);
+
+-- 儲存桶也收 .glb，單檔上限提高到 15 MB
+update storage.buckets
+   set file_size_limit = 15728640,
+       allowed_mime_types = array['image/jpeg','image/png','image/webp','model/gltf-binary']
+ where id = 'artworks';

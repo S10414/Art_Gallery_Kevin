@@ -10,7 +10,8 @@
 <script type="importmap">
 {
   "imports": {
-    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
   }
 }
 </script>
@@ -28,6 +29,13 @@
   </div>
   <button class="btn gold" id="upTop" aria-label="上傳作品">＋<span> 上傳作品</span></button>
 </header>
+<button class="clock" id="clock" aria-label="光線時間">☀</button>
+<div class="timebox" id="timebox" hidden>
+  <div class="tb-head"><b>光線時間</b><span id="tLabel"></span><button class="tb-x" id="tClose" aria-label="關閉">×</button></div>
+  <input type="range" id="tRange" min="0" max="23.99" step="0.25" aria-label="時間">
+  <div class="tb-scale"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
+  <button class="btn" id="tNow">跟隨現在時間</button>
+</div>
 
 <section id="cap" aria-live="polite"></section>
 <div id="nav">

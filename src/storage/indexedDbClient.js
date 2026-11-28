@@ -1,5 +1,5 @@
 // 沒有設定 Supabase 時，作品存在這個瀏覽器的 IndexedDB（只有自己看得到）。
-// 新紀錄存 { title, artist, year, medium, desc, blob }；舊版留下的紀錄是 { ..., img: dataURL }，照樣讀得到。
+// 新紀錄存 { title, artist, year, medium, desc, mediaType, yaw, size, blob }（blob 是圖片或 .glb）；舊版留下的紀錄是 { ..., img: dataURL }，照樣讀得到。
 
 const DB_NAME = 'gallery3d-v1', STORE = 'works';
 let dbPromise = null;

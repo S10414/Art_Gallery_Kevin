@@ -9,7 +9,10 @@ export const works = [];
 export const pickables = [];
 let DEF_DESC = '';
 
-export function defaultMeta(i){return {title:'示範作品 '+('0'+(i+1)).slice(-2),artist:'尚未命名',year:'',medium:'程式生成圖像',desc:DEF_DESC,img:null};}
+export function defaultMeta(i){
+  if(SLOTS[i].type==='sculpture')return {title:'示範雕塑 '+(i+1),artist:'尚未命名',year:'',medium:'程式生成雕塑',desc:DEF_DESC,img:null,mediaType:'glb',yaw:0,size:null};
+  return {title:'示範作品 '+('0'+(i+1)).slice(-2),artist:'尚未命名',year:'',medium:'程式生成圖像',desc:DEF_DESC,img:null,mediaType:'image'};
+}
 export function isDefaultDesc(d){return d===DEF_DESC;}
 
 var PALS=[['#1f3a5f','#e8d5b0','#c8553d','#f2efe6'],['#2d4a3e','#e9c46a','#f4a261','#264653'],['#3d2b3d','#e07a5f','#f2cc8f','#81b29a'],
@@ -17,7 +20,7 @@ var PALS=[['#1f3a5f','#e8d5b0','#c8553d','#f2efe6'],['#2d4a3e','#e9c46a','#f4a26
   ['#283618','#dda15e','#fefae0','#bc6c25'],['#1d3557','#a8dadc','#f1faee','#e63946'],['#2b2d42','#ef8354','#f7ede2','#84a59d']];
 var SIZES=[[900,1100],[1200,900],[1000,1000],[900,1200],[1200,800],[1000,1250],[1200,900],[1000,1000],[1600,1000]];
 export function genArt(i){
-  var sty=i===N-1?8:i%8,w=SIZES[sty][0],h=SIZES[sty][1],c=document.createElement('canvas');c.width=w;c.height=h;
+  var sty=SLOTS[i].wall==='E'?8:i%8,w=SIZES[sty][0],h=SIZES[sty][1],c=document.createElement('canvas');c.width=w;c.height=h;
   var g=c.getContext('2d'),r=mulberry(101+i*17),P=PALS[(i<8?i:i+4)%PALS.length],k,x,y;
   g.fillStyle=P[3];g.fillRect(0,0,w,h);
   switch(sty){
@@ -73,7 +76,8 @@ glowTex = makeGlowTex();
 unitPlane=new THREE.PlaneGeometry(1,1); unitBox=new THREE.BoxGeometry(1,1,0.08);
 frameMat=new THREE.MeshPhongMaterial({color:lin(0x2a2019),shininess:40,specular:lin(0x3a3026)}); lipMat=new THREE.MeshLambertMaterial({color:lin(0xa9843f)}); matMat=new THREE.MeshBasicMaterial({color:lin(0xfaf7f0)});
 SLOTS.forEach(function(def,i){
-  var s={wall:def.wall,z:def.z};frames.push(s);
+  if(def.type!=='painting')return;
+  var s={type:'painting',wall:def.wall,z:def.z};frames[i]=s;
   var end=s.wall==='E';
   s.maxW=end?3.2:2.0; s.maxH=end?2.4:1.9; s.cy=end?2.45:2.25;
   var grp=new THREE.Group();

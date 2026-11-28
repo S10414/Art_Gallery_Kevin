@@ -105,9 +105,10 @@ export function createSupabaseClient({ supabaseUrl, supabaseKey, bucket }) {
     const res = await ok(await fetch(SB + '/rest/v1/works?select=*', { headers: headers() }));
     return res.json();
   }
-  // 上傳圖片並回傳公開網址；副檔名跟著圖片格式（webp 或 jpg）
-  async function uploadImage(slot, blob) {
-    const ext = blob.type === 'image/webp' ? 'webp' : blob.type === 'image/png' ? 'png' : 'jpg';
+  // 上傳檔案（圖片或 .glb）並回傳公開網址
+  async function uploadAsset(slot, blob) {
+    const glb = blob.type === 'model/gltf-binary';
+    const ext = glb ? 'glb' : blob.type === 'image/webp' ? 'webp' : blob.type === 'image/png' ? 'png' : 'jpg';
     const path = 'slot-' + slot + '-' + Date.now() + '.' + ext;
     const t = await needToken();
     await ok(await fetch(SB + '/storage/v1/object/' + BUCKET + '/' + path, { method: 'POST', headers: headers({ 'Content-Type': blob.type || 'image/jpeg' }, t), body: blob }));
@@ -124,5 +125,5 @@ export function createSupabaseClient({ supabaseUrl, supabaseKey, bucket }) {
     await ok(await fetch(SB + '/rest/v1/works?slot=eq.' + slot, { method: 'DELETE', headers: headers({}, t) }));
   }
 
-  return { signIn, signUp, signOut, refreshAdmin, getSession, onChange, fetchRows, uploadImage, upsertRow, deleteRow };
+  return { signIn, signUp, signOut, refreshAdmin, getSession, onChange, fetchRows, uploadAsset, upsertRow, deleteRow };
 }
